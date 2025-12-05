@@ -12,7 +12,7 @@
 // 5.  **深度冲突（Z-fighting）处理**：利用`glPolygonOffset`来解决阴影平面和接收平面之间的深度冲突问题。
 // 6.  **交互式控制**：支持通过键盘和鼠标来控制相机、光源和场景中的物体。
 //
-#include "Angel.h"
+#include "Angel.h"//BanmaXM
 #include "TriMesh.h"
 #include "Camera.h"
 
