@@ -6,6 +6,8 @@
 #include <string>
 #include <algorithm>
 //Vison2
+
+//Vison 10
 int WIDTH = 600;
 int HEIGHT = 600;
 bool g_isOrtho = false;
