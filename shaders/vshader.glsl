@@ -25,7 +25,6 @@ out vec3 pos;
 uniform mat4 model;
 uniform mat4 view;
 uniform mat4 projection;
-uniform mat4 objectModelMatrix;
 
 uniform vec3 eye_position;
 uniform Light light;
@@ -36,6 +35,7 @@ uniform int SpecularOpen;
 
 uniform bool enableClip;
 uniform vec4 clipPlane;
+uniform mat4 clipModelMatrix;
 
 void main()
 {
@@ -43,8 +43,8 @@ void main()
     gl_Position = projection * view * worldPos;
 
     if (enableClip) {
-        vec4 trueWorldPos = objectModelMatrix * vec4(vPosition, 1.0);
-        gl_ClipDistance[0] = dot(trueWorldPos, clipPlane);
+        vec4 originalPos = clipModelMatrix * vec4(vPosition, 1.0);
+        gl_ClipDistance[0] = dot(originalPos, clipPlane);
     }
 
     mat4 ModelView = view * model;

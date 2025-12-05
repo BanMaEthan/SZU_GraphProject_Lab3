@@ -1,0 +1,3 @@
+/home/un_iheng/SchoolWork/GL/Lab3/Lab3_final/code/build/CMakeFiles/main.dir
+/home/un_iheng/SchoolWork/GL/Lab3/Lab3_final/code/build/CMakeFiles/edit_cache.dir
+/home/un_iheng/SchoolWork/GL/Lab3/Lab3_final/code/build/CMakeFiles/rebuild_cache.dir
