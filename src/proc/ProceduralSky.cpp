@@ -453,7 +453,9 @@ void ProceduralSky::draw(const Vec3& cameraPos) {
     // User reported "Hole is bigger" with 800. Let's try SMALLER radius (100) and HUGE Far Plane (2000).
     // This ensures it's always well within the frustum.
     float radius = 100.0f;
-    Vec3 center = vadd(cameraPos, Vec3{0, 20.0f, 0}); // Offset center up
+    // Vec3 center = vadd(cameraPos, Vec3{0, 20.0f, 0}); // Offset center up
+    // Fix: Do NOT offset center. Sky should be centered on camera to avoid parallax issues.
+    Vec3 center = cameraPos;
     
     int slices = 32;
     int stacks = 16;

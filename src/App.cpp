@@ -165,40 +165,30 @@ varying vec3 vNormal;
 varying vec3 vWorldPos;
 varying float vHeight;
 
-// Simplex Noise 2D (Ashima Arts)
-vec3 permute(vec3 x) { return mod(((x*34.0)+1.0)*x, 289.0); }
-float snoise(vec2 v){
-  const vec4 C = vec4(0.211324865405187, 0.366025403784439,
-           -0.577350269189626, 0.024390243902439);
-  vec2 i  = floor(v + dot(v, C.yy) );
-  vec2 x0 = v -   i + dot(i, C.xx);
-  vec2 i1;
-  i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
-  vec4 x12 = x0.xyxy + C.xxzz;
-  x12.xy -= i1;
-  i = mod(i, 289.0);
-  vec3 p = permute( permute( i.y + vec3(0.0, i1.y, 1.0 ))
-  + i.x + vec3(0.0, i1.x, 1.0 ));
-  vec3 m = max(0.5 - vec3(dot(x0,x0), dot(x12.xy,x12.xy), dot(x12.zw,x12.zw)), 0.0);
-  m = m*m ;
-  m = m*m ;
-  vec3 x = 2.0 * fract(p * C.www) - 1.0;
-  vec3 h = abs(x) - 0.5;
-  vec3 ox = floor(x + 0.5);
-  vec3 a0 = x - ox;
-  m *= 1.79284291400159 - 0.85373472095314 * ( a0*a0 + h*h );
-  vec3 g;
-  g.x  = a0.x  * x0.x  + h.x  * x0.y;
-  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
-  return 130.0 * dot(m, g);
+// Value Noise 2D (Same as ProceduralSky.cpp and our C++ implementation)
+float hash1(vec2 n) {
+    float d = dot(n, vec2(127.1, 311.7));
+    return fract(sin(d) * 43758.5453);
+}
+
+float noise2D(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    
+    // Cubic Hermite Spline: t*t*(3-2*t)
+    vec2 u = f*f*(3.0 - 2.0*f);
+    
+    float a = hash1(i);
+    float b = hash1(i + vec2(1.0, 0.0));
+    float c = hash1(i + vec2(0.0, 1.0));
+    float d = hash1(i + vec2(1.0, 1.0));
+    
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
 float getHeight(float x, float z) {
-    // Mimic the CPU logic: amp * noise(freq*x, freq*z)
-    // Note: CPU uses Perlin2D (0..1 usually? or -1..1?)
-    // snoise is -1..1.
-    // We might need to adjust range if CPU Perlin is 0..1
-    return amp * snoise(vec2(x * freq, z * freq));
+    // Return range 0..amp (because noise2D is 0..1)
+    return amp * noise2D(vec2(x * freq, z * freq));
 }
 
 void main() {
@@ -260,7 +250,7 @@ int main(){
     XVisualInfo* vi = glXChooseVisual(d, screen, attribs);
     if(!vi){ std::cerr << "glXChooseVisual failed\n"; return -1; }
     Colormap cmap = XCreateColormap(d, RootWindow(d, vi->screen), vi->visual, AllocNone);
-    XSetWindowAttributes swa; swa.colormap = cmap; swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask;
+    XSetWindowAttributes swa; swa.colormap = cmap; swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | StructureNotifyMask;
     Window win = XCreateWindow(d, RootWindow(d, vi->screen), 0,0,960,600, 0, vi->depth, InputOutput, vi->visual, CWColormap|CWEventMask, &swa);
     XStoreName(d, win, "ExplorationIK");
     XMapWindow(d, win);
@@ -493,8 +483,8 @@ int main(){
         if(keyState[XK_w] || keyState[XK_W]) targetSpeedX += maxMoveSpeed;
         if(keyState[XK_s] || keyState[XK_S]) targetSpeedX -= maxMoveSpeed;
         
-        if(keyState[XK_a] || keyState[XK_A]) targetRotYaw -= maxRotSpeed;
-        if(keyState[XK_d] || keyState[XK_D]) targetRotYaw += maxRotSpeed;
+        if(keyState[XK_a] || keyState[XK_A]) targetRotYaw += maxRotSpeed; // A: Left -> Increase Yaw (CCW) -> Turn Left
+        if(keyState[XK_d] || keyState[XK_D]) targetRotYaw -= maxRotSpeed; // D: Right -> Decrease Yaw (CW) -> Turn Right
         
         if(keyState[XK_Up])   targetRotPitch += maxRotSpeed;
         if(keyState[XK_Down]) targetRotPitch -= maxRotSpeed;
@@ -544,36 +534,178 @@ int main(){
         sky.update(timeOfDay);
         const SkyState& s = sky.getState();
         
-        // --- Camera & Bee Position Update ---
-        // Define height function for camera placement
-        auto h_cam = [&](float x, float z){ return amp * perlin.noise(freq*(x + offsetX), freq*(z + offsetZ)); };
-        float terrainH = h_cam(0, 0); // Height at bee position (0,0 in view)
+        // --- Helper Functions for Noise ---
+    auto fract = [](float x){ return x - std::floor(x); };
+    auto mix = [](float a, float b, float t){ return a + (b - a) * t; };
+    auto hash1 = [&](float x, float y) {
+        // float d = dot(n, vec2(127.1, 311.7));
+        float d = x * 127.1f + y * 311.7f;
+        // return fract(sin(d) * 43758.5453);
+        return fract(std::sin(d) * 43758.5453f);
+    };
+    auto noise2D = [&](float x, float y) {
+        float ix = std::floor(x);
+        float iy = std::floor(y);
+        float fx = fract(x);
+        float fy = fract(y);
+        
+        // u = f*f*(3.0 - 2.0*f)
+        float ux = fx*fx*(3.0f - 2.0f*fx);
+        float uy = fy*fy*(3.0f - 2.0f*fy);
+        
+        float a = hash1(ix, iy);
+        float b = hash1(ix + 1.0f, iy);
+        float c = hash1(ix, iy + 1.0f);
+        float d = hash1(ix + 1.0f, iy + 1.0f);
+        
+        return mix(mix(a, b, ux), mix(c, d, ux), uy);
+    };
+
+    // --- Camera & Bee Position Update ---
+    
+    // Function to sample exact Noise Height at world coordinates (for Vertex generation)
+    auto getNoiseHeight = [&](float x, float z){ 
+        return amp * noise2D(freq*x, freq*z); 
+    };
+
+    // Function to sample interpolated Mesh Height (Bilinear Interpolation)
+    // This ensures objects sit exactly on the triangle surface, not just the noise curve.
+    auto getTerrainHeight = [&](float lx, float lz) {
+        // Convert local coord to grid index
+        // Grid: -half to +half
+        float half = N * cell * 0.5f;
+        float gx = (lx + half) / cell;
+        float gz = (lz + half) / cell;
+        
+        int col = (int)std::floor(gx);
+        int row = (int)std::floor(gz);
+        
+        // Clamp to grid bounds
+        if(col < 0 || col >= N-1 || row < 0 || row >= N-1) {
+            // Fallback to noise if outside grid (shouldn't happen for visible objects)
+            return getNoiseHeight(lx + offsetX, lz + offsetZ);
+        }
+        
+        // Fractional part
+        float u = gx - col;
+        float v = gz - row;
+        
+        // Get vertices world coordinates
+        // Vertex (col, row) local x: -half + col*cell
+        // Vertex world x: local_x + offsetX
+        float x0 = -half + col * cell;
+        float z0 = -half + row * cell;
+        float x1 = x0 + cell;
+        float z1 = z0 + cell;
+        
+        // Sample Noise at 4 corners
+        float h00 = getNoiseHeight(x0 + offsetX, z0 + offsetZ);
+        float h10 = getNoiseHeight(x1 + offsetX, z0 + offsetZ);
+        float h01 = getNoiseHeight(x0 + offsetX, z1 + offsetZ);
+        float h11 = getNoiseHeight(x1 + offsetX, z1 + offsetZ);
+        
+        // Bilinear Interpolation
+        // Actually, the grid is triangles.
+        // Quad is split into two triangles: (0,0)-(1,0)-(1,1) and (0,0)-(1,1)-(0,1)?
+        // Indices: 
+        // 1. idx, idx+N, idx+1 -> (0,0), (0,1), (1,0) ? No.
+        // idx = row*N + col.
+        // Tri 1: idx, idx+N, idx+1 -> (col, row), (col, row+1), (col+1, row)
+        // Tri 2: idx+1, idx+N, idx+N+1 -> (col+1, row), (col, row+1), (col+1, row+1)
+        
+        // Let's check which triangle we are in.
+        // u, v in [0,1].
+        // If u + v < 1? No, the diagonal direction matters.
+        // The indices were:
+        // gridIndices.push_back(idx);     // 0,0
+        // gridIndices.push_back(idx + N); // 0,1
+        // gridIndices.push_back(idx + 1); // 1,0
+        
+        // gridIndices.push_back(idx + 1); // 1,0
+        // gridIndices.push_back(idx + N); // 0,1
+        // gridIndices.push_back(idx + N + 1); // 1,1
+        
+        // So Tri 1 vertices: (0,0), (0,1), (1,0). 
+        // Tri 2 vertices: (1,0), (0,1), (1,1).
+        // Note: idx+N corresponds to row+1 (z+1).
+        
+        // Wait, standard grid logic:
+        // row is j (z), col is i (x).
+        // idx = j*N + i.
+        // idx+N is (j+1)*N + i -> (x, z+1).
+        
+        // Tri 1: (x,z), (x,z+1), (x+1,z).
+        // Tri 2: (x+1,z), (x,z+1), (x+1,z+1).
+        
+        // To interpolate on a triangle: Barycentric or simple plane equation.
+        // But for a simple grid split like this:
+        // Diagonal is from (1,0) to (0,1)?
+        // Let's trace the diagonal.
+        // Vertices: (0,0), (0,1), (1,0). Diagonal connects (0,1) and (1,0).
+        // This splits the quad along the diagonal (0,1)-(1,0).
+        // If u > v? No.
+        // Equation of line passing through (1,0) and (0,1) in uv space: v = -u + 1 => u + v = 1.
+        
+        // If u + v <= 1: Inside Triangle 1 (0,0)-(0,1)-(1,0).
+        // Interpolate between h00, h01, h10.
+        // Barycentric:
+        // P = h00 * w0 + h01 * w1 + h10 * w2
+        // P = (0,0) + u*(1,0) + v*(0,1) = (u,v).
+        // So P is vector sum.
+        // But barycentric weights sum to 1.
+        // P = (1-u-v)*V0 + u*V2 + v*V1 ?
+        // V0=(0,0), V1=(0,1), V2=(1,0).
+        // (1-u-v)*(0,0) + u*(1,0) + v*(0,1) = (u,v). Correct.
+        // So weights are: (1-u-v) for h00, v for h01, u for h10.
+        
+        float h;
+        if(u + v <= 1.0f) {
+             h = h00 * (1.0f - u - v) + h10 * u + h01 * v;
+        } else {
+             // Inside Triangle 2 (1,0)-(0,1)-(1,1).
+             // Weights for h10, h01, h11.
+             // We need w1*V1 + w2*V2 + w3*V3 = (u,v).
+             // V1=(1,0), V2=(0,1), V3=(1,1).
+             // Note: u+v > 1.
+             // Try P = h11 * (u+v-1) + h10 * (1-v) + h01 * (1-u).
+             // Check weights sum: u+v-1 + 1-v + 1-u = 1. Correct.
+             // Check position:
+             // (u+v-1)*(1,1) + (1-v)*(1,0) + (1-u)*(0,1)
+             // x: u+v-1 + 1-v = u. Correct.
+             // y: u+v-1 + 1-u = v. Correct.
+             h = h11 * (u + v - 1.0f) + h10 * (1.0f - v) + h01 * (1.0f - u);
+        }
+        return h;
+    };
+    
+    // Bee is at local (0,0)
+    float terrainH = getTerrainHeight(0.0f, 0.0f);
+    
+    // Trees
+    // Reuse getTerrainHeight for trees
+    auto h_tree = getTerrainHeight;
+    // For compatibility with rest of code (normals, shadows)
+    auto h_cam = getTerrainHeight; 
         
         float beeTargetY = terrainH + 2.0f; 
         Vec3 beePosView = {0, beeTargetY, 0}; 
         
         if(camMode == FIRST_PERSON) {
             eye = beePosView;
-            // Update center based on camera yaw/pitch
-            // NOTE: We must update the global 'yaw' and 'pitch' from 'bee.yaw'/'bee.pitch' 
-            // because 'forward()' uses them.
-            // Or better, make forward() take arguments. 
-            // For now, let's just use the updated bee values.
-            // (They were updated above: yaw = bee.yaw; pitch = bee.pitch;)
             center = vadd(eye, forward());
         } else {
-            // Third Person
-            Vec3 f = forward();
-            eye.x = beePosView.x - f.x * camDist;
-            eye.z = beePosView.z - f.z * camDist;
-            eye.y = beePosView.y + camHeight - f.y * camDist;
-            center = beePosView;
+            Vec3 f = vnorm(forward());
+            // In Third Person, center is slightly above bee to look at "head/body" not "feet"
+            center = Vec3{beePosView.x, beePosView.y + 0.5f, beePosView.z}; 
+            eye = vsub(center, vmul(f, camDist));
+            bee.yaw = yaw;
+            bee.pitch = pitch;
         }
         
         // Update View Matrix
         aspect = (float)width/(float)height;
-        // Fix Sky Hole: Increase Far Plane to 1000.0f to accommodate larger Sky Sphere
-        P = matPerspective(80.f, aspect, 0.1f, 1000.f);
+        // Fix Sky Hole: Increase Far Plane to 2000.0f to accommodate larger Sky Sphere
+        P = matPerspective(80.f, aspect, 0.1f, 2000.f);
         V = matLookAt(eye, center, Vec3{0,1,0});
         
         // Update Light
@@ -610,11 +742,22 @@ int main(){
         // We need to draw sky centered at eye, but with depth disabled (handled in draw)
         // Ensure ModelView is set (it is)
         sky.draw(eye);
+        glMatrixMode(GL_PROJECTION); glLoadMatrixf(P.data());
+        glMatrixMode(GL_MODELVIEW); glLoadMatrixf(V.data());
         
         // FORCE RESTORE DEPTH STATE as per user instruction
         // This ensures subsequent draws (Terrain, Bee) work correctly
         glEnable(GL_DEPTH_TEST);
         glDepthMask(GL_TRUE);
+
+        // --- Draw Terrain ---
+        glUseProgram(terrainProg);
+        // Update Uniforms
+        glUniform1f(glGetUniformLocation(terrainProg, "offsetX"), offsetX);
+        glUniform1f(glGetUniformLocation(terrainProg, "offsetZ"), offsetZ);
+        glUniform1f(glGetUniformLocation(terrainProg, "amp"), amp);
+        glUniform1f(glGetUniformLocation(terrainProg, "freq"), freq);
+        glUniform3f(glGetUniformLocation(terrainProg, "lightDir"), s.sunDir.x, s.sunDir.y, s.sunDir.z);
 
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gridIBO);
         if(wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
@@ -623,6 +766,8 @@ int main(){
         // Use GL_UNSIGNED_SHORT for compatibility
         glDrawElements(GL_TRIANGLES, gridIndices.size(), GL_UNSIGNED_SHORT, 0);
         
+        glUseProgram(0); // Disable Shader for subsequent draws (Bee, Trees)
+
         glDisableClientState(GL_VERTEX_ARRAY);
         
         // Update camera height based on terrain at (0,0) relative to camera
@@ -631,52 +776,13 @@ int main(){
         // float terrainH = amp * perlin.noise(freq*(eye.x + offsetX), freq*(eye.z + offsetZ));
         // eye.y = terrainH + 6.0f; // Keep camera 6.0 units above ground (higher perspective)
 
-        // Draw Bee (Only in Third Person)
-        if(camMode == THIRD_PERSON) {
-            glDisable(GL_LIGHTING); // Ensure visibility regardless of lights
-            
-            // 1. Draw Debug Cube at Center (Red)
-            // This cube is at the exact point the camera is looking at.
-            glPushMatrix();
-            glTranslatef(beePosView.x, beePosView.y, beePosView.z);
-            
-            // Draw Red Wireframe Cube for Debug
-            glColor3f(1, 0, 0);
-            glLineWidth(3);
-            glBegin(GL_LINES);
-            // Bottom
-            glVertex3f(-0.5, -0.5, -0.5); glVertex3f( 0.5, -0.5, -0.5);
-            glVertex3f( 0.5, -0.5, -0.5); glVertex3f( 0.5, -0.5,  0.5);
-            glVertex3f( 0.5, -0.5,  0.5); glVertex3f(-0.5, -0.5,  0.5);
-            glVertex3f(-0.5, -0.5,  0.5); glVertex3f(-0.5, -0.5, -0.5);
-            // Top
-            glVertex3f(-0.5,  0.5, -0.5); glVertex3f( 0.5,  0.5, -0.5);
-            glVertex3f( 0.5,  0.5, -0.5); glVertex3f( 0.5,  0.5,  0.5);
-            glVertex3f( 0.5,  0.5,  0.5); glVertex3f(-0.5,  0.5,  0.5);
-            glVertex3f(-0.5,  0.5,  0.5); glVertex3f(-0.5,  0.5, -0.5);
-            // Verticals
-            glVertex3f(-0.5, -0.5, -0.5); glVertex3f(-0.5,  0.5, -0.5);
-            glVertex3f( 0.5, -0.5, -0.5); glVertex3f( 0.5,  0.5, -0.5);
-            glVertex3f( 0.5, -0.5,  0.5); glVertex3f( 0.5,  0.5,  0.5);
-            glVertex3f(-0.5, -0.5,  0.5); glVertex3f(-0.5,  0.5,  0.5);
-            glEnd();
-            
-            // 2. Draw Bee
-            // Rotate Bee to match yaw/pitch
-            glRotatef(-yaw, 0, 1, 0); // Yaw (negative because OpenGL rotation)
-            glRotatef(pitch, 1, 0, 0); // Pitch
-            bee.draw();
-            
-            glPopMatrix();
-            glEnable(GL_LIGHTING);
-        }
+        // Draw Bee MOVED to end of frame to fix rotation issues
 
         // Update visible targets based on current offset
         targets.clear();
         float half = N * cell * 0.5f;
-        // Define height function here so it can be used for trees
-        // Renamed 'h' to 'h_tree' or just reuse h_cam if logic is same (it is)
-        auto h_tree = [&](float x, float z){ return amp * perlin.noise(freq*(x + offsetX), freq*(z + offsetZ)); };
+        // h_tree is already defined above as alias to h_cam
+        // auto h_tree = [&](float x, float z){ return amp * perlin.noise(freq*(x + offsetX), freq*(z + offsetZ)); };
 
         for(const auto& wt : worldTrees){
             // local position
@@ -871,6 +977,54 @@ int main(){
         glEnd();
         glEnable(GL_LIGHTING);
 
+        // Draw Bee (Only in Third Person) - MOVED HERE to fix Rotation Bug
+        // Because Bee uses glLoadIdentity(), it must be drawn LAST
+        // or we must restore V. Drawing last is cleaner.
+        if(camMode == THIRD_PERSON) {
+            glDisable(GL_LIGHTING); // Ensure visibility regardless of lights
+            
+            // Lock Bee to Screen Center using Identity Matrix
+            glMatrixMode(GL_MODELVIEW);
+            glLoadIdentity();
+            
+            // Move bee to front of camera (distance = camDist)
+            glTranslatef(0.0f, -0.5f, -camDist);
+            
+            // 1. Draw Debug Cube at Center (Red)
+            glPushMatrix();
+            // No extra translation needed
+            
+            // Draw Red Wireframe Cube for Debug
+            glColor3f(1, 0, 0);
+            glLineWidth(3);
+            glBegin(GL_LINES);
+            // Bottom
+            glVertex3f(-0.5, -0.5, -0.5); glVertex3f( 0.5, -0.5, -0.5);
+            glVertex3f( 0.5, -0.5, -0.5); glVertex3f( 0.5, -0.5,  0.5);
+            glVertex3f( 0.5, -0.5,  0.5); glVertex3f(-0.5, -0.5,  0.5);
+            glVertex3f(-0.5, -0.5,  0.5); glVertex3f(-0.5, -0.5, -0.5);
+            // Top
+            glVertex3f(-0.5,  0.5, -0.5); glVertex3f( 0.5,  0.5, -0.5);
+            glVertex3f( 0.5,  0.5, -0.5); glVertex3f( 0.5,  0.5,  0.5);
+            glVertex3f( 0.5,  0.5,  0.5); glVertex3f(-0.5,  0.5,  0.5);
+            glVertex3f(-0.5,  0.5,  0.5); glVertex3f(-0.5,  0.5, -0.5);
+            // Verticals
+            glVertex3f(-0.5, -0.5, -0.5); glVertex3f(-0.5,  0.5, -0.5);
+            glVertex3f( 0.5, -0.5, -0.5); glVertex3f( 0.5,  0.5, -0.5);
+            glVertex3f( 0.5, -0.5,  0.5); glVertex3f( 0.5,  0.5,  0.5);
+            glVertex3f(-0.5, -0.5,  0.5); glVertex3f(-0.5,  0.5,  0.5);
+            glEnd();
+            
+            // 2. Draw Bee
+            // Face away from camera (180 deg) + Pitch
+            glRotatef(180.0f, 0, 1, 0); 
+            glRotatef(bee.pitch, 1, 0, 0); 
+            bee.draw();
+            
+            glPopMatrix();
+            glEnable(GL_LIGHTING);
+        }
+
         glXSwapBuffers(d, win);
         while(XPending(d)){
             XEvent e; XNextEvent(d, &e);
@@ -904,6 +1058,26 @@ int main(){
                      KeySym ks = XLookupKeysym(&e.xkey, 0);
                      keyState[ks] = false;
                  }
+            }
+            if(e.type == ConfigureNotify){
+                // Window resize handling
+                width = e.xconfigure.width;
+                height = e.xconfigure.height;
+                if(height == 0) height = 1;
+                glViewport(0, 0, width, height);
+                // Update Projection Matrix immediately (also done in loop, but good to have here)
+                // aspect = (float)width/(float)height;
+                // P = matPerspective(80.f, aspect, 0.1f, 1000.f);
+            }
+            if(e.type == ConfigureNotify){
+                width = e.xconfigure.width;
+                height = e.xconfigure.height;
+                glViewport(0,0,width,height);
+            }
+            if(e.type == ConfigureNotify){
+                width = e.xconfigure.width;
+                height = e.xconfigure.height;
+                glViewport(0,0,width,height);
             }
             if(e.type == ButtonPress){
                 // simple center ray: origin is eye, direction is forward()
